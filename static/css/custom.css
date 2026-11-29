@@ -130,6 +130,89 @@
   z-index: 2;
 }
 
+.home-post-card__cover img {
+  width: 100%;
+  height: 200px;
+  object-fit: cover;
+  border-radius: 8px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
+}
+
+.has-portrait-cards .home-post-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  max-width: 90rem;
+  margin-inline: auto;
+}
+
+.has-portrait-cards .home-post-list > .home-post-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  min-width: 0;
+  min-height: 27rem;
+  margin: 0;
+  padding: 1rem;
+  contain-intrinsic-size: auto 430px;
+  overflow-wrap: anywhere;
+}
+
+.has-portrait-cards .home-post-list > .home-post-card::after {
+  display: none;
+}
+
+.has-portrait-cards .home-post-card > .home-post-card__cover {
+  display: block;
+  order: -1;
+  width: 100%;
+  padding: 0;
+}
+
+.has-portrait-cards .home-post-card__cover img {
+  display: block;
+  aspect-ratio: 16 / 9;
+  height: auto;
+}
+
+.has-portrait-cards .home-post-card > .home-post-card__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: 100%;
+  padding: 0;
+}
+
+.has-portrait-cards .home-post-card .home-post-preview {
+  max-height: none;
+  margin-bottom: 0.85rem;
+}
+
+.has-portrait-cards .home-post-card .home-post-actions {
+  margin-top: auto;
+}
+
+.has-portrait-cards .home-post-qr-inline {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+@media (max-width: 1000px) {
+  .has-portrait-cards .home-post-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .has-portrait-cards .home-post-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .has-portrait-cards .home-post-list > .home-post-card {
+    min-height: 0;
+  }
+}
+
 /* 首页底部：电子生命网格背景 */
 .home-life-grid {
   position: fixed;
@@ -379,6 +462,67 @@
     0 10px 28px rgba(0, 0, 0, 0.28);
 }
 
+.home-view-switcher__tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.home-card-layout-toggle {
+  display: grid;
+  position: relative;
+  z-index: 1;
+  place-items: center;
+  flex: 0 0 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: #fff;
+  background: transparent;
+  cursor: pointer;
+}
+
+.home-card-layout-toggle[hidden] {
+  display: none;
+}
+
+.home-card-layout-toggle:enabled:hover,
+.home-card-layout-toggle:focus-visible,
+.home-card-layout-toggle[aria-pressed="true"]:enabled {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.home-card-layout-toggle:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.home-card-layout-toggle:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.home-card-layout-toggle__icon {
+  box-sizing: border-box;
+  width: 20px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-radius: 4px;
+  transition: transform 180ms ease;
+}
+
+.home-card-layout-toggle[aria-pressed="true"] .home-card-layout-toggle__icon {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-card-layout-toggle__icon {
+    transition: none;
+  }
+}
+
 .home-view-switcher__glass::before {
   content: "";
   position: absolute;
@@ -517,22 +661,6 @@
 /* 首页内嵌分类视图 */
 .home-category-filter {
   padding-bottom: 0.35rem;
-}
-
-.home-category-item {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 1.2rem;
-  align-items: start;
-  padding: 1.1rem 0;
-  border-bottom: 1px solid rgba(15, 23, 42, 0.1);
-}
-
-.home-category-item time {
-  color: #64748b;
-  font-size: 0.86rem;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 /* 首页主题知识图谱 */
@@ -699,8 +827,7 @@
 
 body.dark-mode .home-view-eyebrow,
 body.dark-mode .home-view-description,
-body.dark-mode .home-timeline-item time,
-body.dark-mode .home-category-item time {
+body.dark-mode .home-timeline-item time {
   color: #94a3b8;
 }
 
@@ -715,15 +842,6 @@ body.dark-mode .home-timeline-list {
 body.dark-mode .home-timeline-item::before {
   background: #94a3b8;
   box-shadow: 0 0 0 4px rgba(148, 163, 184, 0.14);
-}
-
-body.dark-mode .home-category-item {
-  border-bottom-color: rgba(148, 163, 184, 0.22);
-}
-
-body.dark-mode .home-category-item .dark-gray,
-body.dark-mode .home-category-item .mid-gray {
-  color: #dbe4ef;
 }
 
 body.dark-mode .home-topic-cluster {
@@ -757,12 +875,15 @@ body.dark-mode .home-topic-node:focus-visible {
 
   .home-view-switcher__glass {
     justify-content: flex-start;
-    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .home-view-switcher__tabs {
     overflow-x: auto;
     scrollbar-width: none;
   }
 
-  .home-view-switcher__glass::-webkit-scrollbar {
+  .home-view-switcher__tabs::-webkit-scrollbar {
     display: none;
   }
 
@@ -785,11 +906,6 @@ body.dark-mode .home-topic-node:focus-visible {
   .home-timeline-item {
     grid-template-columns: 58px minmax(0, 1fr);
     gap: 0.7rem;
-  }
-
-  .home-category-item {
-    grid-template-columns: 1fr;
-    gap: 0.5rem;
   }
 
   .home-topic-map {

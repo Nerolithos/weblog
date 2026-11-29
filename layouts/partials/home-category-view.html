@@ -90,17 +90,11 @@
   <section class="category-panel {{ if eq $idx 0 }}is-active{{ end }}" data-cat="{{ $group.key }}" {{ if ne $idx 0 }}hidden{{ end }}>
     <h2 class="f3 mt2 mb3">{{ $group.title }}</h2>
     {{ if gt (len $group.items) 0 }}
+      <div class="home-post-list">
       {{ range sort $group.items "Date" "desc" }}
-      <article class="home-category-item">
-        <div>
-          <h3 class="f4 fw6 ma0">
-            <a class="link dark-gray dim" href="{{ with .Param "redirect" }}{{ . | relURL }}{{ else }}{{ .RelPermalink }}{{ end }}">{{ .Title }}</a>
-          </h3>
-          <div class="mid-gray lh-copy mt2">{{ with .Summary }}{{ . }}{{ else }}{{ .Plain | truncate 170 }}{{ end }}</div>
-        </div>
-        <time datetime="{{ .Date.Format "2006-01-02" }}">{{ .Date.Format "2006-01-02" }}</time>
-      </article>
+        {{ partial "home-post-card.html" (dict "post" . "includeMarkdown" false) }}
       {{ end }}
+      </div>
     {{ else }}
       <p class="mid-gray">该分类暂时没有文章。</p>
     {{ end }}

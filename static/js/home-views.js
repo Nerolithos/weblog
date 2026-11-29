@@ -8,6 +8,7 @@
 
     var buttons = Array.prototype.slice.call(bar.querySelectorAll('[data-home-view]'));
     var panels = Array.prototype.slice.call(root.querySelectorAll('[data-home-view-panel]'));
+    var layoutToggle = bar.querySelector('[data-home-card-layout]');
     var allowedViews = buttons.map(function (button) {
       return button.getAttribute('data-home-view');
     });
@@ -28,6 +29,8 @@
         panel.classList.toggle('is-active', active);
       });
 
+      if (layoutToggle) layoutToggle.disabled = view !== 'default' && view !== 'categories';
+
       if (updateURL && window.history && window.history.replaceState) {
         var url = new URL(window.location.href);
         if (view === 'default') {
@@ -37,6 +40,14 @@
         }
         window.history.replaceState(null, '', url.pathname + url.search + url.hash);
       }
+    }
+
+    if (layoutToggle) {
+      layoutToggle.addEventListener('click', function () {
+        var portrait = root.classList.toggle('has-portrait-cards');
+        layoutToggle.setAttribute('aria-pressed', String(portrait));
+      });
+      layoutToggle.hidden = false;
     }
 
     bar.addEventListener('click', function (event) {

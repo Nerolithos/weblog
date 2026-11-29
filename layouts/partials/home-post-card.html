@@ -1,0 +1,79 @@
+{{ with .post }}
+  {{ $mdID := printf "home-md-%s" .File.UniqueID }}
+  {{ $qrTarget := .Permalink }}
+  {{ with .Param "redirect" }}
+    {{ if or (hasPrefix . "http://") (hasPrefix . "https://") }}
+      {{ $qrTarget = . }}
+    {{ else }}
+      {{ $qrTarget = . | absURL }}
+    {{ end }}
+  {{ end }}
+  <article class="cf pv4 bb b--black-10 flex-l items-start home-post-card" data-post-url="{{ with .Param "redirect" }}{{ . | relURL }}{{ else }}{{ .RelPermalink }}{{ end }}">
+    <!-- 左侧：标题 / 元信息 / 摘要 -->
+    <div class="home-post-card__body w-100 w-two-thirds-l pr3">
+      <h2 class="f3 fw6 mt0 mb2">
+        <a class="link dark-gray dim" href="{{ with .Param "redirect" }}{{ . | relURL }}{{ else }}{{ .RelPermalink }}{{ end }}">{{ .Title }}</a>
+      </h2>
+      <p class="gray f6 mb2">
+        {{ if eq .File.BaseFileName "history-today" }}
+          {{ now.Format "2006-01-02" }} · {{ .ReadingTime }} 分钟阅读
+        {{ else }}
+          {{ .Date.Format "2006-01-02" }} · {{ .ReadingTime }} 分钟阅读
+        {{ end }}
+      </p>
+      <div class="lh-copy mid-gray home-post-preview">
+        {{ if eq .File.BaseFileName "history-today" }}
+          {{ $raw := readFile "content/posts/history-today-data.json" }}
+          {{ $data := $raw | transform.Unmarshal }}
+          {{ $key := now.Format "01-02" }}
+          {{ $events := index $data $key }}
+          {{ if $events }}
+            {{ $first := index $events 0 }}
+            <p>历史上的今天 ({{ $key }}) <strong>{{ $first.year }}</strong> — {{ $first.summary }} ……</p>
+          {{ else }}
+            <p>历史上的今天 ({{ $key }}) 今天暂时没有事件数据……</p>
+          {{ end }}
+        {{ else }}
+          {{ with .Summary }}{{ . }}{{ else }}{{ .Plain | truncate 180 }}{{ end }}
+        {{ end }}
+      </div>
+      <div class="mt3 home-post-actions">
+        <button type="button" class="home-post-download-btn" {{ if $.includeMarkdown }}id="{{ $mdID }}" data-md-b64="{{ printf "content/%s" .File.Path | readFile | base64Encode }}"{{ else }}data-md-ref="{{ $mdID }}"{{ end }}>
+          <span class="home-post-download-icon" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M8 2v7.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+              <path d="M4.5 7.8 8 11.5l3.5-3.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M3 12.5h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span class="home-post-download-text">下载 md</span>
+        </button>
+        <button type="button" class="home-post-download-btn home-post-qr-btn" data-qr-target="{{ $qrTarget }}" data-qr-title="{{ .Title }}">
+          <span class="home-post-download-icon" aria-hidden="true">⛶</span>
+          <span class="home-post-download-text">QR Code</span>
+        </button>
+      </div>
+      <div class="home-post-qr-inline" data-home-qr-inline data-no-card-nav hidden>
+        <p class="home-post-qr-loading">加载中...</p>
+        <img class="home-post-qr-image" alt="QR Code: {{ .Title }}" />
+      </div>
+    </div>
+
+    <!-- 右侧：featured_image（有才显示） -->
+    {{ $post := . }}
+    {{ with .Params.featured_image }}
+      {{ $img := . }}
+      {{ if reflect.IsMap . }}{{ $img = .src }}{{ end }}
+      {{ with $img }}
+        {{ $imgSrc := printf "%v" . }}
+        {{ if not (or (hasPrefix $imgSrc "http://") (hasPrefix $imgSrc "https://") (hasPrefix $imgSrc "/")) }}
+          {{ $imgSrc = printf "/%s" $imgSrc }}
+        {{ end }}
+        {{ $thumbSrc := printf "/images/thumbs/%s.webp" (path.BaseName $imgSrc) }}
+        <a class="home-post-card__cover dn db-l w-third-l pl3" href="{{ with $post.Param "redirect" }}{{ . | relURL }}{{ else }}{{ $post.RelPermalink }}{{ end }}">
+          <img src="{{ $thumbSrc | relURL }}" alt="{{ $post.Title }}" loading="lazy" decoding="async" fetchpriority="low" />
+        </a>
+      {{ end }}
+    {{ end }}
+  </article>
+{{ end }}
