@@ -53,9 +53,12 @@ featured_image: "/images/LLM.webp"
 
 Embedding 本身通常也是训练出来的模型参数的一部分，如果它们是在一个具有语义结构的空间中学习得到的，那么相近概念的向量方向通常也更接近：苹果更靠近香蕉而不是 M200 狙击步枪。
 
-假设你突然想听电子乐，调音师可以学习曲风并重新调整旋钮，或者干脆直接找一首电子乐输入。后者就是 RAG (Retrieval-Augmented Generation) 检索增强生成的核心思想：问题 + 检索资料 → 模型回答，而全程模型参数不需要改变。
+假设你突然想听电子乐，调音师可以学习曲风并重新调整旋钮，或者干脆直接找一首电子乐输入。后者就是 RAG (Retrieval-Augmented Generation) 检索增强生成的核心思想：问题 + 检索资料 → 模型回答，全程模型参数无需改变。
 
 Embedding 在 RAG 中也经常出现。**但是此 embed 非彼 embed**：**RAG Embedding 服务于语义的压缩和检索**，其向量是**按语义的边界划分**；**LLM Embedding** 服务于计算 (Transformer)，其向量是按**训练好既定的 Token 划分**。把 10,000 份文档按语义理解转成向量，用户提问时也生成一个查询向量，然后检索语义上最接近的文档片段，再交给大模型。这就像**用一套自动检索系统，不管要听啥曲风，把合适的乐谱找到并摆到已经调试好的调音台前面**。
 
 ![](https://img.nero-lithos.com/posts/An%20Analogy%20for%20Understanding%20Transformers%20%E2%80%94%20LessWrong.webp)
 
+无论是否使用 RAG，Token 在向量化后进入 Transformer 进行多层神经网络计算，即进入调音台的处理单元。Transformer 会计算 Q、K、V，并预测出概率上最有可能出现的下一个 Token，以此输出 output Token。
+
+传统图像生成式模型是 Diffusion 模型，人类画画通常是在学习搭积木——如何从无到有构造；Diffusion 则是学习捏黏土——通过向训练图像加噪并学习如何反向去噪，间接掌握真实图像的结构与规律。这种模型的巧妙之处是，我们可以轻易制造无限多道随机加噪题目，让 AI 通过学习逆过程，最终获得生成图像的能力。
