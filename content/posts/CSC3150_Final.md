@@ -41,7 +41,7 @@ void 期末生活(struct 计算机学生 *我) {
 
 # CSC3150 期末代码复习
 
-### Producer-Consumer Circular Buffer
+### HW1: Producer-Consumer Circular Buffer
 
 食物托盘由厨师生产，放入固定容量的循环队列；队列满时，厨师必须等待。多个厨师和消费者可能同时操作队列。已知结构：
 
@@ -168,7 +168,7 @@ void bb_destroy(bb_t *q) {
 
 </br>
 
-### Reader Priority Lock
+### HW1: Reader Priority Lock
 
 已知结构
 
@@ -227,7 +227,7 @@ void rw_runlock(rwlock_t *rw) {
 
 </br>
 
-### MLFQ
+### HW2: MLFQ
 
 调度器给你一个任务数组。请按以下原题规则返回应运行任务的**数组下标**：
 
@@ -318,5 +318,142 @@ int policy_boost_due(unsigned int elapsed)
     if(elapsed > 0 && elapsed % P2_BOOST == 0) {
         return 1;} else return 0;
 } /* 以上填空 */
+```
+
+---
+
+</br>
+
+</br>
+
+### HW3: PTE mprotect
+
+`mprotect` 用来允许用户程序修改某段用户内存的访问权限，例如：
+
+```c
+mprotect(addr, len, PROT_READ);
+```
+
+表示把这段内存设为只读，权限常量已经定义：
+
+```c
+#define PROT_NONE  0x0
+#define PROT_READ  0x1
+#define PROT_WRITE 0x2
+#define PROT_EXEC  0x4
+```
+
+它们是位标志，可以用 `|` 组合：
+
+```c
+PROT_READ | PROT_WRITE   // 可读、可写
+```
+
+(一)、**拒绝非法参数**，参数已经由框架取出。要求检查：
+
+1. `addr` 必须按页对齐。
+2. `len` 必须大于 0。
+3. `prot` 不能包含已定义权限之外的位。
+4. 不能同时请求写入和执行，即 **W^X**。
+5. 字节范围不能超过 `p->sz`，并注意整数溢出。
+
+```c
+uint64 sys_mprotect(void) {
+    uint64 addr, len;
+    int prot;
+    struct proc *p = myproc(); // 找到正在CPU运行的进程，将其struct proc地址保存到指针p
+    argaddr(0, &addr);   // 用户传的第一个参数
+    argaddr(1, &len);
+    argint(2, &prot);
+    /* 以下填空 */
+    if(addr % PGSIZE == 0 && len > 0 && (prot & ~(PROT_WRITE | PROT_READ | PROT_EXEC) == 0) && (!(prot & PROT_WRITE) && (prot & PROT_EXEC)) && addr < p->sz && len <= p->sz - addr) {
+        /* (二)：验证全部页面，再修改权限 */
+    } 
+    return -1;  // 参数不合法时返回 -1
+}
+```
+
+</br>
+
+(二)、**验证范围内所有页面**，假设前面的参数检查已经通过：
+
+先理解 `pte_t *pte = walk(p->pagetable, va, 0)`：
+
+- `p->pagetable`：当前进程的页表。
+- `va`：要查找的虚拟地址。
+- 最后的 `0`：**只查找，不创建缺失的页表页**。
+- 返回值 `pte`：页表项的地址；找不到时返回空指针。`*pte`：实际的页表项内容，可以检查其中的标志位。
+
+要求每页**同时具有**：
+
+```c
+PTE_V  // 有效映射
+PTE_U  // 用户可访问
+```
+
+**本轮只验证，不修改任何 PTE**。否则前几页改完后才发现后面的页不合法，就违反了“失败时全部不变”的要求：
+
+```c
+#define PTE_V (1L << 0)  // 00000001：只有 valid 位为 1
+#define PTE_U (1L << 4)  // 00010000：只有 user 位为 1
+uint64 end = PGROUNDUP(addr + len);
+for (uint64 va = addr; va < end; va += PGSIZE) {
+    pte_t *pte = walk(p->pagetable, va, 0);
+    /* TODO：找不到 PTE，返回 -1；PTE 没有同时设置 V 和 U，返回 -1 */
+    if(!pte) return -1;
+    if((*pte & (PTE_V | PTE_U)) != (PTE_V | PTE_U)) return -1;
+}
+/* (三)：所有页面检查通过，接下来修改权限。 */
+```
+
+</br>
+
+(三) **把 `prot` 转换成页表权限位**：前面已完成参数检查和所有页面的验证。现在不修改 PTE，只计算待设置的权限
+
+- 请求读权限，设置 `PTE_R`。
+- 请求写权限，**同时设置 `PTE_R` 和 `PTE_W`**，因为 RISC-V 不允许 W=1、R=0。
+- 请求执行权限，设置 `PTE_X`。
+- `PROT_NONE` 得到 `permissions == 0`。
+- W+X 的非法请求已在前面的参数检查中被拒绝。
+
+```c
+int permissions = 0;
+if (/* prot 包含读权限 */)
+if (/* prot 包含写权限 */)
+if (/* prot 包含执行权限 */)
+```
+
+补全为：
+
+```c
+/* 用户传入的权限参数 */
+#define PROT_NONE  0x0
+#define PROT_READ  0x1  // 001
+#define PROT_WRITE 0x2  // 010
+#define PROT_EXEC  0x4  // 100
+/* 页表项中的权限位 */
+#define PTE_R (1L << 1) // 00000010
+#define PTE_W (1L << 2) // 00000100
+#define PTE_X (1L << 3) // 00001000
+int permissions = 0;
+if (prot & PROT_READ) permissions = permissions | PTE_R;
+if (prot & PROT_WRITE) permissions = permissions | (PTE_R | PTE_W);
+if (prot & PROT_EXEC) permissions = permissions | PTE_X;
+```
+
+</br>
+
+(四) **修改 PTE 权限，并刷新 TLB**：原 PTE → 清除原来的 R/W/X → 加入新的 permissions。不能一次操作完成，因为新的 permissions (RWX 三位) 可能存在 0：与操作无法写入 1，或操作无法写入 0。
+
+```c
+/* 衔接上面三个部分 */
+for (uint64 va = addr; va < end; va += PGSIZE) {
+    pte_t *pte = walk(p->pagetable, va, 0);
+    /* TODO：只替换 R、W、X，保留其他所有位 */
+    *pte = *pte & ~(PTE_R | PTE_W | PTE_X);
+    *pte = *pte | permissions;
+}
+sfence_vma();  /* TODO：刷新 TLB */
+return 0;  /* TODO：返回成功 */
 ```
 
