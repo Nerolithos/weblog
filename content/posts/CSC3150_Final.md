@@ -408,7 +408,7 @@ for (uint64 va = addr; va < end; va += PGSIZE) {
 
 </br>
 
-(三) **把 `prot` 转换成页表权限位**：前面已完成参数检查和所有页面的验证。现在不修改 PTE，只计算待设置的权限
+(三)、**把 `prot` 转换成页表权限位**：前面已完成参数检查和所有页面的验证。现在不修改 PTE，只计算待设置的权限
 
 - 请求读权限，设置 `PTE_R`。
 - 请求写权限，**同时设置 `PTE_R` 和 `PTE_W`**，因为 RISC-V 不允许 W=1、R=0。
@@ -443,7 +443,7 @@ if (prot & PROT_EXEC) permissions = permissions | PTE_X;
 
 </br>
 
-(四) **修改 PTE 权限，并刷新 TLB**：原 PTE → 清除原来的 R/W/X → 加入新的 permissions。不能一次操作完成，因为新的 permissions (RWX 三位) 可能存在 0：与操作无法写入 1，或操作无法写入 0。
+(四)、**修改 PTE 权限，并刷新 TLB**：原 PTE → 清除原来的 R/W/X → 加入新的 permissions。不能一次操作完成，因为新的 permissions (RWX 三位) 可能存在 0：与操作无法写入 1，或操作无法写入 0。
 
 ```c
 /* 衔接上面三个部分 */
@@ -455,5 +455,88 @@ for (uint64 va = addr; va < end; va += PGSIZE) {
 }
 sfence_vma();  /* TODO：刷新 TLB */
 return 0;  /* TODO：返回成功 */
+```
+
+---
+
+</br>
+
+</br>
+
+### HW3: Stack
+
+(一)、当前用户栈只有一页，紧邻它下方的页是 guard page，已映射但没有用户访问权限，先实现 **store fault**。
+
+```c
+typedef unsigned long uint64;
+#define PGSIZE 4096
+/* 将地址向下取整到所在页面的起始地址 */
+#define PGROUNDDOWN(a) ((a) & ~(PGSIZE - 1))
+/* 读取当前栈指针 sp，返回其地址值；框架已经提供 */
+uint64 r_sp(void);
+```
+
+a`a - (a % PGSIZE)`
+
+```c
+#include "kernel/types.h"
+#include "kernel/riscv.h"
+#include "user/user.h"
+int main(void) {
+    uint64 sp = r_sp();
+    /* 1. 找到 sp 所在页面的起始地址 */
+    uint64 stack_bottom = PGROUNDDOWN(sp);
+    /* 2. 找到紧邻下方 guard page 的起始地址 */
+    volatile char *guard = (volatile char *)(stack_bottom - PGSIZE);
+    /* 3. 向 guard page 写入一个字节 */
+    *guard = 42
+    printf("ERROR: guard write succeeded\n");
+    exit(1);
+}
+```
+
+- volatile 声明该变量即使后续不被使用，编译器也不能优化掉它。
+- ⚠️ 注意栈向低地址扩张，"下方页"/"后方页" 应**减去 PGSIZE**，所有比较符/加减法都反过来：**大就是小，前就是加，地址向下取整就是向栈上方取整**。
+
+如果改成非法读取也类似：
+
+```c
+    volatile char *guard = (volatile char *)(stack_bottom - PGSIZE);
+    char value = *guard;
+    (void)value;
+```
+
+</br>
+
+(二)、**自动增长栈**：先写从页表中找出当前栈底。
+
+- 栈向低地址增长。
+- 初始只映射最顶端一页。
+- 只能增长紧邻栈底的下一页，不能跳着增长。
+
+```c
+#define PGSIZE 4096
+/* 这两个地址由框架提供 */
+#define STACK_TOP   /* 栈窗口顶部，不包含这个地址 */
+#define STACK_LIMIT /* 栈允许增长到的最低地址 */
+int ismapped(pagetable_t pagetable, uint64 va);
+/* 页面已经映射返回 1，否则返回 0；不会分配页面。 */
+```
+
+```c
+uint64 bottom = STACK_TOP;  /* 以下填空 */
+while (bottom > STACK_LIMIT && ismapped(pagetable, bottom-PGSIZE)) {
+    bottom -= PGSIZE;
+}
+```
+
+**判断这次 page fault 位置 va 是否允许让栈增长**，不允许增长时返回 `0`：
+
+```c
+/* 此时已确认page_fault va位于 [STACK_LIMIT, STACK_TOP) 内 */
+if (bottom == STACK_TOP) return 0;  // 尚无栈页
+if (bottom == STACK_LIMIT) return 0;  //已满
+if (PGROUNDDOWN(va) != bottom - PGSIZE) return 0; // 必须在当前最下方页内
+/* 检查通过，后续才分配物理页。 */
 ```
 
