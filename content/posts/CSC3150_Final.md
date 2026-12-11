@@ -476,7 +476,7 @@ typedef unsigned long uint64;
 uint64 r_sp(void);
 ```
 
-a`a - (a % PGSIZE)`
+`(a) & ~(PGSIZE - 1)` 使用掩码把后12位写零，结果等价于 `a - (a % PGSIZE)` 或 `(a / PGSIZE) * PGSIZE` (抛弃余数，保留可整除部分)。
 
 ```c
 #include "kernel/types.h"
@@ -539,4 +539,58 @@ if (bottom == STACK_LIMIT) return 0;  //已满
 if (PGROUNDDOWN(va) != bottom - PGSIZE) return 0; // 必须在当前最下方页内
 /* 检查通过，后续才分配物理页。 */
 ```
+
+</br>
+
+(三)、前面检查已保证故障合法、目标页尚未映射。现在，分配物理页 → 清零 → 建立映射 → 返回物理地址。
+
+```c
+#define PGSIZE 4096
+#define PTE_R (1L << 1) // 可读
+#define PTE_W (1L << 2) // 可写
+#define PTE_U (1L << 4) // 用户可访问
+void *kalloc(void); // 分配一页物理内存，返回内核可访问的地址；失败返回0
+void memset(void *dst, int value, uint n); // 将dst开始的n个字节设置为value
+int mappages(pagetable_t pt, uint64 va, uint64 size,
+             uint64 pa, int perm);
+/* 把虚拟地址 va 开始的 size 字节映射到物理地址 pa。
+ * 成功返回 0，失败返回 -1；它会自动加入 PTE_V。
+ */
+void kfree(void *pa); // 释放之前通过 kalloc 分配的物理页
+```
+
+在 xv6 的这个上下文中，`kalloc()` 返回的地址也可以转换为物理地址传给 `mappages()`。请补全：
+
+- 清零可防止新栈页暴露上一个使用者留下的数据，也满足原题要求。
+- 栈需要 R、W、U，不需要 X。
+- `kalloc()` 成功但 `mappages()` 失败时，必须 `kfree()`，否则会泄漏物理页。
+- 返回 `mem` 是这个函数的接口约定，不是返回给用户的虚拟地址。
+
+```c
+// pagetable 已知，va 已向下取整到页起始地址
+uint64 mem;
+/* 1. 分配一页 */
+mem = (uint64)kalloc();
+/* 2. 分配失败，返回 0 */
+if (!mem)
+    return 0;
+/* 3. 将整页清零 */
+memset((void *)mem, 0, PGSIZE);
+/* 4. 映射成用户可读、可写，不可执行 */
+if (mappages(pagetable, va, PGSIZE, mem, PTE_R | PTE_W | PTE_U) != 0) {
+    /* 5. 映射失败，释放刚分配的页 */
+    kfree((void *)mem);
+    return 0;
+}
+/* 6. 成功返回物理地址 */
+return mem;
+```
+
+⚠️ 注意 `mem` 是整型，但 `kalloc()` 返回指针所以要**强转换**，而 `memset()` 和 `kfree()` 接收指针又要再次转换回指针。其中 **`void *`** 表示指针内容数据类型不定，适合“只需要内存地址，不关心数据类型”的接口。
+
+</br>
+
+(四)、
+
+
 
