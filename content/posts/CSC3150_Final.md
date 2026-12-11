@@ -590,7 +590,105 @@ return mem;
 
 </br>
 
-(四)、
+(四)、**把刚才的部分组合成完整的 `vmfault()`**。前面已完成栈增长，但这个函数还要保留原有的 **lazy heap 分配**功能。本次先补“判断地址属于哪里”的部分。已知：
 
+```c
+#define PGSIZE 4096
+#define PGROUNDDOWN(a) ((a) & ~(PGSIZE - 1))
+/* 框架已定义，均为地址常量 */
+STACK_LIMIT  // 栈窗口最低地址
+STACK_TOP    // 栈窗口顶部，不包含
+MAXVA        // xv6 接受的虚拟地址上界，不包含
+/* 已映射返回 1，否则返回 0；不分配内存 */
+int ismapped(pagetable_t pagetable, uint64 va);
+```
 
+参数解释：
+
+```c
+pagetable  // 要处理的页表
+psz        // 低地址程序映像与 heap 的末尾，不包含高地址栈
+va         // 发生故障的虚拟地址，尚未向下取整
+read       // 1 表示读故障，0 表示写故障
+```
+
+```c
+uint64 vmfault(pagetable_t pagetable, uint64 psz,
+        uint64 va, int read) {
+    (void)read;
+    if(va >= MAXVA) return 0;
+    if (va >= STACK_LIMIT && va < STACK_TOP) { // 填空：属于栈窗口
+        /* (二) */
+        uint64 bottom = STACK_TOP;
+        while (bottom > STACK_LIMIT &&
+               ismapped(pagetable, bottom - PGSIZE)) {
+            bottom -= PGSIZE;
+        }
+        if (bottom == STACK_TOP || bottom == STACK_LIMIT) return 0;
+        if (PGROUNDDOWN(va) != bottom - PGSIZE) return 0;
+    } else {  /* 以下填空 */
+        // 不属于栈窗口时，只允许低地址 heap 范围:va 必须同时小于 psz 和 STACK_LIMIT。
+        if(va >= psz || va >= STACK_LIMIT) return 0;
+    } /* 以上填空 */
+    va = PGROUNDDOWN(va); 
+    // 以下填空:如果已经映射，返回 0，不能重新分配覆盖它
+    if(ismapped(pagetable, va)) return 0;
+    /* 后接(三)：分配 → 清零 → 映射 → 返回 mem */
+}
+```
+
+</br>
+
+(五)、**修改 `exec()` 的栈布局**：前四题完成了“缺页后增长页”。现在要修改**新程序刚启动时，栈放在哪里**。要求：
+
+- 栈放在高地址窗口。
+- 最初只映射最顶端一页。
+- 构造初始栈时，`sp` 从 `STACK_TOP` 开始向下移动。
+- `p->sz` 不再包含高地址栈，只记录低地址程序映像和 heap。
+
+```c
+#define PGSIZE 4096
+#define PTE_W (1L << 2)  // 00000100：写权限位
+STACK_TOP   // 栈窗口顶部，不包含这个地址
+uint64 uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm);
+```
+
+uvmalloc 会为范围 **`[PGROUNDUP(oldsz), newsz)`** 分配并映射页面，自动加入 R、U 权限，再加入 `xperm`。本题只传 `PTE_W`，因此得到用户可读写、不可执行页；失败返回 `0`。
+
+```c
+/* ELF 程序已经加载到 pagetable。sz 已向上按页对齐，表示低地址程序映像的末尾 */
+uint64 sp;
+/* 1. 只分配栈窗口的最顶端一页 */
+if (uvmalloc(pagetable, STACK_TOP - PGSIZE, STACK_TOP, PTE_W) == 0) goto bad;  // 已有失败清理路径
+/* 2. 设置构造初始栈的起点 */
+sp = STACK_TOP;
+```
+
+再次注意 `STACK_TOP` 是栈窗口的**上边界 (不包含)**，栈向下增长。
+
+</br>
+
+(六)、**防止 heap 增长进入栈窗口**：这次先补 **lazy 分配路径**，要求：
+
+- heap 的末尾可以**刚好等于 `STACK_LIMIT`**。
+- 不能超过 `STACK_LIMIT`。
+- eager `sbrk` 和 lazy `sbrklazy` 都要检查。
+
+**已知变量与常量：**
+
+```c
+uint64 addr;  // 增长前的 heap 末尾，即 p->sz
+int n;        // 请求增加的字节数，本分支已保证 n >= 0
+STACK_LIMIT   // 框架定义：栈窗口的最低地址
+```
+
+```c
+/* sys_sbrk() 的 lazy 增长分支 */
+if (addr + n < addr)
+    return -1;
+// 填空
+if (addr + n > STACK_LIMIT) return -1; /* 超过栈窗口边界时拒绝 */
+myproc()->sz += n;
+return addr;  // 返回增长前的 heap 末尾
+```
 
