@@ -41,7 +41,7 @@ void 期末生活(struct 计算机学生 *我) {
 
 # CSC3150 期末代码复习
 
-### HW1: Producer-Consumer Circular Buffer
+## HW1: Producer-Consumer Circular Buffer
 
 食物托盘由厨师生产，放入固定容量的循环队列；队列满时，厨师必须等待。多个厨师和消费者可能同时操作队列。已知结构：
 
@@ -168,7 +168,7 @@ void bb_destroy(bb_t *q) {
 
 </br>
 
-### HW1: Reader Priority Lock
+## HW1: Reader Priority Lock
 
 已知结构
 
@@ -227,7 +227,7 @@ void rw_runlock(rwlock_t *rw) {
 
 </br>
 
-### HW2: MLFQ
+## HW2: MLFQ
 
 调度器给你一个任务数组。请按以下原题规则返回应运行任务的**数组下标**：
 
@@ -326,7 +326,7 @@ int policy_boost_due(unsigned int elapsed)
 
 </br>
 
-### HW3: PTE mprotect
+## HW3: PTE mprotect
 
 `mprotect` 用来允许用户程序修改某段用户内存的访问权限，例如：
 
@@ -463,7 +463,7 @@ return 0;  /* TODO：返回成功 */
 
 </br>
 
-### HW3: Stack
+## HW3: Stack
 
 (一)、当前用户栈只有一页，紧邻它下方的页是 guard page，已映射但没有用户访问权限，先实现 **store fault**。
 
@@ -692,3 +692,215 @@ myproc()->sz += n;
 return addr;  // 返回增长前的 heap 末尾
 ```
 
+</br>
+
+(七)、**限制 eager `sbrk` 的增长范围**：上一题的 lazy 分支只改变 `p->sz`。这一题的 eager 分支会**立即分配并映射内存**，所以必须在分配前检查边界。补全 `growproc()` 的正增长分支：
+
+```c
+sz = p->sz;
+if (n > 0) {
+    /* 1. 超过 STACK_LIMIT 时拒绝；允许刚好等于 */
+    if (n > STACK_LIMIT - sz) return -1;
+    /* 2. 立即分配新增内存 */
+    uint64 newsz = uvmalloc(p->pagetable, sz, sz + n, PTE_W);
+    /* 3. 分配失败 */
+    if (!newsz) return -1;
+    sz = newsz;
+}
+p->sz = sz;
+return 0;
+```
+
+</br>
+
+(八)、**让 `fetchaddr()` 能读取高地址栈中的参数**
+
+`exec()` 的 `argv` 是一个指针数组。内核读取其中一个指针时，会调用 `int fetchaddr(uint64 addr, uint64 *ip);`，含义：
+
+- `addr`：要读取的**用户虚拟地址**。
+- `ip`：内核变量的地址，用来保存读出的值。
+- 读取大小：`sizeof(uint64)`，即 **8 字节**。
+- 成功返回 `0`，失败返回 `-1`。
+
+```c
+int copyin(pagetable_t pt, uint64 psz,
+           char *dst, uint64 srcva, uint64 len);
+// 将用户地址 srcva 的 len 个字节复制到内核 dst。成功返回 0，失败返回 -1。
+```
+
+重点是防止整数溢出：
+
+```c
+int fetchaddr(uint64 addr, uint64 *ip) {
+    struct proc *p = myproc();
+    /* 1. 如果 addr + 8 发生无符号整数溢出，拒绝 */
+    if (addr + sizeof(uint64) < addr) return -1;
+    /* 2. 从用户地址读取一个 uint64 */
+    if (copyin(p->pagetable, p->sz,
+               (char *)ip, addr, sizeof(*ip)) != 0)
+        return -1;
+    return 0;
+}
+```
+
+</br>
+
+(九)、**`exec()` 存入参数**，计算新的栈指针并检查下界。已知：
+
+```c
+uint64 sp;      // 当前栈指针，初始为 STACK_TOP
+char *arg;      // 本次要压入的参数字符串
+STACK_LIMIT     // 栈窗口最低地址，允许使用这个地址
+uint strlen(const char *s); // 返回字符串长度，不包含结尾的 '\0'
+```
+
+1. 给字符串及末尾 `'\0'` 留出空间。
+2. 将 `sp` **向下对齐到 16 字节边界**。
+3. 如果新的 `sp` 低于 `STACK_LIMIT`，跳转到失败清理路径 `bad`。
+
+```c
+/* 1. 栈向下增长，为字符串和结尾 '\0' 腾出空间 */
+sp -= strlen(arg) + 1;
+/* 2. 向下对齐到 16 字节边界 */
+sp -= sp % 16;
+/* 3. 检查是否超出栈窗口 */
+if (sp < STACK_LIMIT) goto bad;
+/* 后续才准备所需页面并复制字符串。 */
+```
+
+类似的，**`exec()` 存入数组**：
+
+```c
+uint64 argc;            // 参数个数
+uint64 ustack[MAXARG];  // 内核中的数组，保存各字符串的用户地址
+// 已执行 ustack[argc] = 0; 初始化
+```
+
+```c
+/* 1. 为 argc 个地址和最后一个结束标记预留空间 */
+sp -= (argc + 1) * sizeof(uint64);
+/* 2. 将 sp 向下对齐到 16 字节边界 */
+sp -= sp % 16;
+/* 3. 检查是否低于栈窗口下界 */
+if (sp < STACK_LIMIT) goto bad;
+/* 后续准备页面，再把 ustack 数组复制到用户栈。 */
+```
+
+- 结束标记 `0` 也占一个完整的 `uint64`，所以**数组元素个数+1**
+
+</br>
+
+(十)、**`exec()` 复制参数前，逐页准备栈空间**：已算出新的 `sp`，如果参数很多，`sp` 可能落在尚未映射的页面中，需要先从高向低逐页增长盖过 `sp`。
+
+```c
+#define PGSIZE 4096
+#define PGROUNDDOWN(a) ((a) & ~(PGSIZE - 1))
+STACK_TOP  // 栈窗口上边界，不包含这个地址
+uint64 sp;             // 已计算、对齐，并确认 sp >= STACK_LIMIT
+uint64 sz;             // 新程序低地址映像末尾
+int ismapped(pagetable_t pt, uint64 va);
+// 已映射返回 1，否则返回 0
+uint64 vmfault(pagetable_t pt, uint64 psz, uint64 va, int read);
+// 合法时分配并映射相邻栈页，成功返回非零，失败返回 0。read=0 表示此次需要写入
+```
+
+```c
+for (uint64 page = STACK_TOP-PGSIZE; page >= PGROUNDDOWN(sp); page -= PGSIZE) {
+    /* 页面不存在时才尝试增长；增长失败则清理退出。 */
+    if (!ismapped(pagetable, page) && !vmfault(pagetable, sz, page, 0))goto bad;
+}
+```
+
+⚠️ `STACK_TOP` 是最高页的**结束边界**，不是这页的起始地址；而 LIMIT 是最低页的起始，如果前者不 - PGSIZE 会多循环一轮。
+
+</br>
+
+(十一)、**`fork()` 复制已经增长的栈**：原来的 `uvmcopy()` 只复制 `[0, sz)`。现在栈位于高地址，**不包含在 `sz` 中**，所以需要另外复制栈窗口里的已映射页面。
+
+```c
+#define PGSIZE 4096
+#define PTE_V (1L << 0)  // 00000001：有效位
+/* 框架定义，且都已页对齐 */
+STACK_LIMIT  // 栈窗口最低地址，包含
+STACK_TOP    // 栈窗口最高地址，不包含
+pagetable_t old;  // 父进程页表
+pagetable_t new;  // 子进程页表
+pte_t *walk(pagetable_t pt, uint64 va, int alloc); // 返回页表项地址；找不到返回 0；alloc=0 表示只查不建
+```
+
+```c
+/* 低地址 [0, sz) 已经复制完毕。 */
+for (uint64 va = STACK_TOP-PGSIZE; va <= STACK_LIMIT; va -= PGSIZE) {
+    pte_t *pte = walk(old, va, 0);
+    /* 找不到页表项，或有效位为 0，就跳过这一页。 */
+    if (!pte || !(*pte & PTE_V)
+        continue;
+    /* 后续才分配子进程物理页、复制内容、建立映射。 */
+}
+```
+
+</br>
+
+(十二)、**`fork()` 为子进程复制一个已映射的栈页**。上述循环已经找到了父进程的有效页表项：
+
+```c
+pte_t *pte;        // 父进程页表项的地址
+uint64 va;         // 这一页的虚拟起始地址
+pagetable_t new;    // 子进程的新页表
+```
+
+已知：
+
+```c
+#define PGSIZE 4096
+PTE2PA(*pte)   // 从页表项中提取物理页起始地址
+PTE_FLAGS(*pte) // 提取页表项的标志位，保留原权限等信息
+void *kalloc(void); // 分配一个物理页；成功返回地址，失败返回0
+void *memmove(void *dst, const void *src, uint n); // 把src开始的n个字节复制到dst
+int mappages(pagetable_t pt, uint64 va, uint64 size,
+             uint64 pa, int perm); // 建立映射，成功返回0，失败返回-1
+void kfree(void *pa);  // 释放之前分配的物理页
+```
+
+```c
+/* (十一)已确认pte非空，并且PTE_V为1 */
+char *mem = kalloc();
+if (!mem) goto stackerr;  // 已有清理此前复制页面的路径
+/* 2. 把父进程这一整页的内容复制到新页 */
+memmove(mem, (void *)PTE2PA(*pte), PGSIZE);
+/* 3. 子进程使用相同虚拟地址、不同物理页，并保留原标志 */
+if (mappages(new, va, PGSIZE, (uint64)mem, PTE_FLAGS(*pte)) != 0) {
+    /* 4. 释放本次尚未成功映射的新页 */
+    kfree(mem);
+    goto stackerr;
+}
+```
+
+⚠️ 注意两处类型强转换，真实做题时必须检查头文件中传入变量的类型！
+
+</br>
+
+(十三)、**销毁进程地址空间时，释放高地址栈**：
+
+```c
+#define PGSIZE 4096
+#define MAX_STACK_PAGES 16
+/* 框架提供，二者均页对齐 */
+STACK_TOP
+STACK_LIMIT  // 等于 STACK_TOP - MAX_STACK_PAGES * PGSIZE
+void uvmunmap(pagetable_t pt, uint64 va, uint64 npages, int do_free);
+// 从虚拟地址 va 开始，解除 npages 个页面的映射。第三个参数是“页数”，不是字节数。do_free=1：同时释放对应的物理页。本项目中，遇到未映射页会跳过
+void freewalk(pagetable_t pt); // 释放页表本身。调用前，数据页的映射必须已清除
+```
+
+```c
+void uvmfree(pagetable_t pagetable, uint64 sz) {
+    /* 低地址程序映像和 heap 的清理，已经提供 */
+    if (sz > 0) uvmunmap(pagetable, 0, PGROUNDUP(sz) / PGSIZE, 1);
+    /* 解除整个栈窗口的映射，并释放已分配的物理页 */
+    uvmunmap(pagetable, STACK_LIMIT, MAX_STACK_PAGES, 1);
+    freewalk(pagetable);  // 最后释放页表本身
+}
+```
+
+</br>
