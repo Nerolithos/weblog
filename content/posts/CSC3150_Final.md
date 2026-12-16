@@ -1098,15 +1098,347 @@ err:
 
 ## HW4: File System
 
+(一)、Inode 寻址容量计算与磁盘-内存 inode 初始化
 
+```c
+#define BSIZE 1024  // 每个磁盘块占 1024 字节
+typedef unsigned int uint; // 本环境中占 4 字节
+```
 
+| 类型            | Inode 指针数量 |
+| --------------- | -------------- |
+| Direct          | 10             |
+| Singly Indirect | 1              |
+| Doubly Indirect | 2              |
+| 合计            | 13             |
 
+已知常量含义：
 
+| 常量           | 含义                                   |
+| -------------- | -------------------------------------- |
+| `BSIZE`        | 一个磁盘块的字节数                     |
+| `NDIRECT`      | 直接指针数量                           |
+| `NINDIRECT`    | 一个一级间接指针能寻址的数据块数量     |
+| `DNINDIRECT`   | **一个**二级间接指针能寻址的数据块数量 |
+| `MAXFILE`      | 一个文件最多能够拥有的数据块数量       |
+| `sizeof(uint)` | 一个磁盘块编号占用的字节数             |
 
+```c
+#define BSIZE 1024
+/* 1. 直接指针数量 */
+#define NDIRECT 10
+/* 2. 一个一级间接指针能寻址多少数据块 */
+#define NINDIRECT (BSIZE / sizeof(uint))
+/* 3. 一个二级间接指针能寻址多少数据块 */
+#define DNINDIRECT (NINDIRECT * NINDIRECT)
+/* 4. 一个文件最多能够寻址多少数据块 */
+#define MAXFILE (NDIRECT + NINDIRECT + 2 * DNINDIRECT)
+```
 
+Headers：
 
+```c
+struct dinode {  // disk inode
+    short type;
+    short major;
+    short minor;
+    short nlink;
+    uint size;
+    /* TODO：修改磁盘 inode 地址数组长度 */
+    uint addrs[NDIRECT + 3];
+};
+```
 
+```c
+struct inode {  // DRAM inode
+    uint dev;
+    uint inum;
+    int ref;
+    struct sleeplock lock;
+    int valid;
+    short type;
+    short major;
+    short minor;
+    short nlink;
+    uint size;
+    /* TODO：修改内存 inode 地址数组长度 */
+    uint addrs[NDIRECT + 3];
+};
+```
 
+假设：
 
-### 
+```c
+sizeof(short) = 2;
+sizeof(uint)  = 4;
+```
+
+那么 `struct dinode` 一共占 4x2+4+4x13 = 64 字节。一个 1024 字节的磁盘块能容纳 16 个 `dinode`。
+
+- `inode` 和 `dinode` 的结构体总大小无需相同。
+- 两者的 `addrs[]` 数组长度必须一致。
+
+</br>
+
+(二)、`bmap()` 判断寻址范围。假设一个文件占用了 5 个磁盘块，但这 5 个磁盘块并不一定连续。`bmap()` 的作用就是根据文件中的逻辑块编号，找到实际磁盘块编号。必要时还会分配磁盘块。
+
+```c
+static uint bmap(struct inode *ip, uint bn) {
+    uint addr, *a;
+    struct buf *bp;
+    /* 原代码已提供：直接寻址 */
+    if (bn < NDIRECT) {
+        /* 已实现，处理后返回 */
+    }
+    bn -= NDIRECT;
+    /* 原代码已提供：一级间接寻址 */
+    if (bn < NINDIRECT) {
+        /* 已实现，处理后返回 */
+    }
+    /* 以下填空 */
+    /* 跳过一级间接寻址区域 */
+    bn -= NINDIRECT;
+    /* 如果超出两个二级间接指针的总寻址范围 */
+    if (bn >= 2 * DNINDIRECT) panic("bmap: out of range");
+    /* 确定使用哪个二级间接指针 */
+    uint slot = bn / DNINDIRECT;
+    /* 将 bn 转换为当前二级间接区域内部的相对编号 */
+    bn = bn - slot * DNINDIRECT;
+    uint first = bn / NINDIRECT;  // 计算第一层索引块中的下标
+    uint second = bn % NINDIRECT; // 计算第二层索引块中的下标
+} /* 后续分配及读取磁盘块 */
+```
+
+注意我们有两个二级间接寻址指针。 slot 是我们人工定义的，这里表示“第几个二级间接指针？”由于后续需要，最后记得要 `slot += NDIRECT + 1;` 将它变成“inode 的第几个指针？”
+
+</br>
+
+(三)、`bmap()` 分配 Double-Indirect 的第一层索引块
+
+分配空闲磁盘块：`static uint balloc(uint dev);`，dev 表示磁盘设备编号，成功就返回新分配的磁盘块编号，反之 0。
+
+```c
+struct inode *ip;  // 当前文件的 inode
+ip->dev          // 当前文件所在的磁盘设备编号
+ip->addrs[slot]  // 第一层索引块的磁盘块编号
+uint addr;         // 临时保存磁盘块编号
+uint slot;         // 已计算完成，为 11 或 12
+```
+
+我们约定 `ip->addrs[slot] == 0` 表示这个索引块尚未分配。参考一级间接寻址的分配逻辑：
+
+```c
+if ((addr = ip->addrs[NDIRECT]) == 0) {
+    addr = balloc(ip->dev);
+    if (addr == 0) return 0;
+    ip->addrs[NDIRECT] = addr;
+}
+```
+
+为这个二级间接寻址分配空块：
+
+```c
+/* 接上一题（换了种写法） */
+uint slot = NDIRECT + 1 + bn / DNINDIRECT;
+bn %= DNINDIRECT;
+uint first = bn / NINDIRECT;
+uint second = bn % NINDIRECT;
+/* 以下填空 */
+/* 1. 获取第一层索引块的磁盘块编号 */
+addr = ip->addrs[slot];
+/* 2. 如果尚未分配 */
+if (!addr) {
+    /* 3. 分配一个新的磁盘块 */
+    addr = balloc(ip->dev);
+    /* 4. 如果分配失败，返回 0 */
+    if (!addr) return 0;
+    /* 5. 将新分配的磁盘块编号保存到 inode */
+    ip->addrs[slot] = addr;
+} /* 后续读取第一层索引块 */
+```
+
+如果不检查是否已经分配，直接 `balloc()`，导致**数据丢失** (文件无法再通过 inode 找到原有数据)、**磁盘块泄漏** (旧磁盘块仍然被 Bitmap 标记为已分配，无法正常回收)。
+
+</br>
+
+(四)、读取第一层索引块，分配第二层索引块。我们使用 `struct buf` 表示/读取缓存中的磁盘块：
+
+```c
+typedef unsigned char uchar;
+struct buf {
+    int valid;
+    uint dev;
+    uint blockno;
+    // 省略锁等其他成员
+    uchar data[BSIZE];
+};
+struct buf *bread(uint dev, uint blockno); // 读取磁盘块
+void log_write(struct buf *bp); // 修改缓存块内容后要将该块加入当前文件系统事务的日志记录中
+void brelse(struct buf *bp);  // 释放缓存块
+```
+
+我们想要逐指针读，即以 `sizeof(uint)` 为宽：
+
+```c
+uint* a = (uint *)bp->data;
+```
+
+```c
+// 上一题已完成第一层索引块分配，此时 addr 保存第一层索引块编号
+/* 1. 读取第一层索引块 */
+bp = bread(ip->dev, addr);
+/* 2. 将磁盘块内容解释为 uint 数组 */
+a = (uint *)bp->data;
+/* 3. 获取第二层索引块编号 */
+addr = a[first];
+/* 4. 如果第二层索引块尚未分配 */
+if (!addr) {
+    /* 分配新的磁盘块 */
+    addr = balloc(ip->dev);
+    if (addr) {  /* 如果分配成功 */
+        /* 将新块编号写入第一层索引块 */
+        a[first] = addr;
+        /* 记录修改 */
+        log_write(bp);
+    }
+}
+/* 5. 释放第一层缓存块 */
+brelse(bp);
+/* 6. 如果分配失败，返回 0 */
+if (!addr) return 0;
+/* 此时 addr 保存第二层索引块编号 */
+```
+
+注意 `a[first]` 不可错写为 `a[addr]` 因为 addr 是整个磁盘块的编号而不是磁盘块中具体第一层指针的编号。
+
+</br>
+
+(五)、分配最终的数据块
+
+```c
+/* 上一题已完成，此时 addr 保存第二层索引块编号 */
+/* 1. 读取第二层索引块 */
+bp = bread(ip->dev, addr);
+/* 2. 将磁盘块内容解释为 uint 数组 */
+a = (uint *)bp->data;
+/* 3. 获取最终的数据块编号 */
+addr = a[second];
+/* 4. 如果数据块尚未分配 */
+if (!addr) {
+    /* 分配一个新的数据块 */
+    addr = balloc(ip->dev);
+    if (addr) {  /* 如果分配成功 */
+        /* 将新数据块编号写入第二层索引块 */
+        a[second] = addr;
+        /* 记录修改 */
+        log_write(bp);
+    }
+}
+/* 5. 释放第二层缓存块 */
+brelse(bp);
+/* 6. 返回最终的数据块编号，分配失败则返回 0 */
+return addr;
+```
+
+3~5 全部合并：
+
+```c
+/* 计算索引 */
+uint slot = NDIRECT + 1 + bn / DNINDIRECT;
+bn %= DNINDIRECT;
+uint index[2] = {
+    bn / NINDIRECT,
+    bn % NINDIRECT
+};  // 使用循环处理两层索引
+/* 分配第一层索引块 */
+if ((addr = ip->addrs[slot]) == 0) {
+    if ((addr = balloc(ip->dev)) == 0) return 0;
+    ip->addrs[slot] = addr;
+}
+/* 依次处理两层索引 */
+for (int level = 0; level < 2; level++) {
+    bp = bread(ip->dev, addr);
+    a = (uint *)bp->data;
+    if ((addr = a[index[level]]) == 0) {
+        addr = balloc(ip->dev);
+        if (addr) {
+            a[index[level]] = addr;
+            log_write(bp);
+        }
+    }
+    brelse(bp);
+    if (addr == 0) return 0;
+}
+return addr;
+```
+
+</br>
+
+(六)、`itrunc()` 遍历并释放数据块。假设用户执行：
+
+```c
+open("hello.txt", O_WRONLY | O_TRUNC);
+```
+
+其中 `O_TRUNC` 表示将文件截断至长度为 0。此时内核需要找到并释放**所有已经分配的数据块**。
+
+```c
+static void bfree(int dev, uint b);
+```
+
+真正释放一个磁盘块，将其在 Bitmap 中标记为空闲。
+
+```c
+struct inode *ip;   // 当前文件的 inode
+int i, j;
+struct buf *bp;     // 第一层索引块的缓存
+uint *a;            // 第一层索引数组
+struct buf *child;  // 第二层索引块的缓存
+uint *blocks;       // 第二层索引数组
+```
+
+```c
+/* 已经完成直接寻址和一级间接寻址的回收 */
+/* 1. 遍历两个二级间接指针 */
+for (i = NDIRECT+1; i < NDIRECT+3; i++) {
+    /* 2. 如果第一层索引块未分配，跳过 */
+    if (!ip->addrs[i]) continue;
+    /* 3. 读取第一层索引块 */
+    bp = bread(ip->dev, ip->addrs[i]);
+    a = (uint *)bp->data;
+    /* 4. 遍历第一层索引块中的所有元素 */
+    for (j = 0; j < NINDIRECT; j++) {
+        /* 5. 如果第二层索引块未分配，跳过 */
+        if (!a[j]) continue;
+        /* 6. 读取第二层索引块 */
+        struct buf *child = bread(ip->dev, a[j]);
+        uint *blocks = (uint *)child->data;
+        /* 7. 遍历所有实际数据块 */
+        for (int k = 0; k < NINDIRECT; k++) {
+            /* 8. 如果数据块已经分配，则释放 */
+            if (blocks[k]) bfree(ip->dev, blocks[k]);
+        }
+        /* 释放第二层索引块的缓存 */
+        brelse(child);
+        /* 释放第二层索引块本身 */
+        bfree(ip->dev, a[j]);
+    }
+    /* 释放第一层索引块的缓存 */
+    brelse(bp);
+    /* 释放第一层索引块本身 */
+    bfree(ip->dev, ip->addrs[i]);
+    /* 清空 inode 中对应的地址槽位 */
+    ip->addrs[i] = 0;
+}
+ip->size = 0;
+iupdate(ip);
+```
+
+---
+
+</br>
+
+</br>
+
+## HW4: Symbolic Links
 
