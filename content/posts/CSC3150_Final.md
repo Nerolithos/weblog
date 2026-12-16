@@ -904,3 +904,209 @@ void uvmfree(pagetable_t pagetable, uint64 sz) {
 ```
 
 </br>
+
+(十四)、`copyout()` 缺页处理、权限检查和写入。假设用户程序执行：
+
+```c
+char buf[100];
+read(fd, buf, 100);
+```
+
+内核读取文件后，需要将数据复制到用户提供的 `buf` 中，这个过程就需要 `copyout()`。现在出现一个问题，用户提供的地址可能属于尚未分配物理页的合法栈区域，此时内核需要尝试调用我们之前写的 `vmfault()`。
+
+```c
+#define PGSIZE 4096
+#define PGROUNDDOWN(a) ((a) & ~(PGSIZE - 1))
+uint64 walkaddr(pagetable_t pagetable, uint64 va); // 查找VA对应的物理页起始地址
+pte_t *walk(pagetable_t pagetable, uint64 va, int alloc); // 查找虚拟地址对应PTE
+uint64 vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read);
+uint64 dstva; // 用户目标虚拟地址
+uint64 va0;   // 目标虚拟页起始地址
+uint64 pa0;   // 对应物理页起始地址
+```
+
+```c
+va0 = PGROUNDDOWN(dstva);
+if(va0 >= MAXVA) return -1;
+pa0 = walkaddr(pagetable, va0);
+if(pa0 == 0) { /* 以下填空 */
+    /* 1. 尝试处理缺页，并保存返回的物理地址 */
+    pa0 = vmfault(pagetable, psz, va0, 0);
+    /* 2. 如果缺页处理失败，返回 -1 */
+    if(!pa0) return -1;
+} /* 以上填空 */
+/* 后续检查写权限并复制数据 */
+pte_t *pte; /* 以下填空 */
+/* 1. 查找 va0 对应的页表项，不分配新页表 */
+pte = walk(pagetable, va0, 0);
+/* 2. 找不到页表项，或者页面没有写权限，返回 -1 */
+if(!pte || (*pte & PTE_W) == 0) return -1;
+/* 以上填空 */
+/* 后续执行实际的数据复制 */
+```
+
+注意倒数第三行：**计算优先级，以及地址转内容后才可计算**。
+
+```c
+uint64 PGSIZE = 4096;
+uint64 dstva = 4000;
+uint64 len = 200;
+uint64 n; // 本轮实际复制的字节数
+char *src; // Kernel源数据指针
+void *memmove(void *dst, const void *src, uint n); // 将src开始的n个字节复制到dst
+```
+
+此时需要复制200字节，但当前页面只剩下96B。由于两个连续的虚拟页对应的物理页不一定连续，所以必须分两次复制：
+
+```c
+/* 已完成地址转换、缺页处理、写权限检查 */
+/* 1. 计算当前页面还剩多少字节可以写入 */
+n = PGSIZE - (dstva - va0);
+/* 2. 如果剩余待复制的数据更少，只复制剩余数据 */
+if (n > len) n = len;
+memmove((void *)(pa0 + dstva - va0), src, n);
+/* 4. 更新剩余数据长度 */
+len = len - n;
+/* 5. 移动内核源数据指针 */
+src = src + n;
+/* 6. 将目标虚拟地址移动到下一页的起始地址 */
+dstva = va0 + PGSIZE;
+```
+
+</br>
+
+(十五)、`copyin()` 缺页处理与读权限检查：
+
+```c
+/* 已知 srcva 在 MAXVA 范围内 */
+/* 1. 找到源地址所在虚拟页的起始地址 */
+va0 = PGROUNDDOWN(srcva);
+/* 2. 获取对应的物理页起始地址 */
+pa0 = walkaddr(pagetable, va0);
+/* 3. 如果地址转换失败，尝试处理缺页 */
+if (!pa0) {
+    pa0 = vmfault(pagetable, psz, va0, 1);  // 用户写
+    if (!pa0) return -1;
+}
+/* 4. 获取页表项 */
+pte = walk(pagetable, va0, 0);
+/* 5. 页表项不存在或没有读权限，返回 -1 */
+if (!pte || (*pte & PTE_R) == 0) return -1;
+/* 后续执行实际的数据复制 */
+```
+
+</br>
+
+(十六)、`copyinstr()` 字符串复制。假设用户执行 `open("hello.txt", O_RDONLY);`，内核需要将用户空间中的 `"hello.txt"` 复制到内核空间。但是内核事先不知道字符串长度，因此需要逐个字符读取，直到遇见 `'\0'`。
+
+```c
+uint64 srcva;  // 用户源虚拟地址
+uint64 va0;    // 当前虚拟页起始地址
+uint64 pa0;    // 当前物理页起始地址
+uint64 max;    // 剩余允许复制的最大字节数
+uint64 n;      // 当前页面本轮最多复制的字节数
+char *dst;     // 内核目标地址
+char *p;       // 当前读取的物理地址
+int got_null = 0; // 是否已经找到字符串结束符
+```
+
+```c
+/* 已完成地址转换、缺页处理和读权限检查 */
+/* 1. 计算当前页剩余空间 */
+n = PGSIZE - (srcva - va0);
+/* 2. 不能超过剩余允许复制的最大长度 */
+if (n > max) n = max;
+/* 3. 计算实际物理地址，注意页内偏移 */
+p = (char *)(pa0 + srcva - va0);
+/* 4. 逐个字符复制 */
+while (n > 0) { 
+    if (!(*p)) { /* 如果遇到字符串结束符 */
+        /* 将结束符也写入目标地址 */
+        *dst = *p;
+        /* 标记已找到结束符 */
+        got_null = 1;
+        break;
+    } else {
+        /* 复制当前字符 */
+    *dst = *p;
+    }
+    /* 5. 更新剩余长度和两个指针 */
+    dst++;
+    p++;
+    n--;
+    max--;
+}
+/* 6. 准备访问下一页 */
+srcva = va0 + PGSIZE;
+```
+
+注意：1、需要同时减少 `n` 和 `max`。如果没有 `max--`，进入下一页时仍然允许复制 10 个字节，最终可能复制 16 个字节，超过规定上限。2、最后一行不能写作 srcva + PGSIZE 否则很可能不是下一页顶部 (有偏移)。
+
+</br>
+
+(十七)、`uvmcopy()` 失败时的资源回收。调用 `fork()` 时，需要将父进程的内存复制给子进程。我们之前实现的复制顺序是：
+
+1. 复制低地址程序映像和 heap。
+2. 复制高地址 stack。
+3. 全部成功后返回 `0`。
+
+但如果复制到一半，`kalloc()` 失败，必须释放子进程已经分配的物理页，否则就会发生 Memory Leak。
+
+```c
+#define STACK_LIMIT (STACK_TOP - MAX_STACK_PAGES * PGSIZE)
+pagetable_t old; // 父进程页表
+pagetable_t new; // 子进程页表
+uint64 sz;       // 低地址程序和 heap 的末尾
+uint64 i;        // 低地址复制循环的当前虚拟地址
+void uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free);
+```
+
+本项目中的 `uvmunmap()` 会跳过尚未映射的页面，所以可以直接传入整个栈窗口。
+
+```c
+int uvmcopy(pagetable_t old, pagetable_t new, uint64 sz) {
+    uint64 i;
+    /* 第一阶段：复制低地址程序和 heap */
+    for (i = 0; i < sz; i += PGSIZE) {
+        /* 已提供页面复制逻辑 */
+        /* 如果分配或映射失败 */
+        goto err;
+    }
+    /* 第二阶段：复制高地址栈 */
+    for (uint64 va = STACK_LIMIT; va < STACK_TOP; va += PGSIZE) {
+        /* 已提供栈页面复制逻辑 */
+        /* 如果分配或映射失败 */
+        goto stackerr;
+    }
+    return 0;
+stackerr:  /* 以下填空 */
+    /* 1. 解除子进程整个栈窗口的映射并释放对应的物理页 */
+    uvmunmap(new, STACK_LIMIT, MAX_STACK_PAGES, 1);
+err:
+    /* 2. 释放子进程低地址范围 [0, i) 中已经成功复制的物理页 */
+    uvmunmap(new, 0, i / PGSIZE, 1);
+    /* 3. 返回失败 */
+    return -1;
+} /* 以上填空 */
+```
+
+---
+
+</br>
+
+</br>
+
+## HW4: File System
+
+
+
+
+
+
+
+
+
+
+
+### 
+
