@@ -164,23 +164,26 @@ void bb_destroy(bb_t *q) {
 }
 ```
 
+---
+
 </br>
 
 </br>
 
 ## HW1: Reader Priority Lock
 
-已知结构
+已知结构：
 
 ```c
 typedef struct {
     pthread_mutex_t m;
-    sem_t wlock;          // 供写者 BLOCK 等待
-    int readers;          // 正在读的读者数
+    sem_t wlock;    // 供写者BLOCK等待
+    int readers;    // 正在读的读者数
     int r_waiting;  // 等待读者数
     int w_waiting;  // 等待写者数
     bool w_active;  // 是否有写者正在写
-    pthread_cond_t ok_to_read;
+    bool writer_wake_pending;  // 唤醒写者是否已生效
+    pthread_cond_t ok_to_read; // 供读者BLOCK等待
 } rwlock_t;
 ```
 
@@ -217,11 +220,285 @@ void rw_runlock(rwlock_t *rw) {
 }
 ```
 
-`sem_wait()` 或 `pthread_cond_wait()`：等态某条件并释放某锁
+“写者等” `wait_sem(&rw->wlock)` 或 “读者等” `pthread_cond_wait(&rw->ok_to_read, &rw->m)`：等态某条件并释放某锁
 
-`sem_post()` 或 `pthread_cond_signal()`：通知等待某条件的线程
+“唤醒一个写者” `sem_post(&rw->wlock)` 或 `pthread_cond_signal()`：通知等待某条件的线程
 
-`sem_broadcast()` 或 `pthread_cond_broadcast()`：通知所有等待某条件的线程
+`sem_broadcast()` 或 “唤醒所有读者” `pthread_cond_broadcast()`：通知所有等待某条件的线程
+
+</br>
+
+(三)、`rw_wlock()` 写者获取锁：
+
+```c
+void rw_wlock(rwlock_t *rw) {
+    pthread_mutex_lock(&rw->m);
+    rw->w_waiting++;
+    /* 如果当前不允许写入，则等待 */
+    while (rw->readers || rw->w_active || rw->r_waiting) {
+        pthread_mutex_unlock(&rw->m);
+        wait_sem(&rw->wlock);  // 放锁+等待
+        pthread_mutex_lock(&rw->m);
+        rw->writer_wake_pending = false;  // 已消费了本次唤醒通知
+    }
+    rw->w_waiting--;
+    /* 标记当前已有写者正在写入 */
+    rw->w_active = 1;
+    pthread_mutex_unlock(&rw->m);
+}
+```
+
+</br>
+
+(四)、`rw_wunlock()` 写者释放锁：
+
+```c
+void rw_wunlock(rwlock_t *rw) {
+    pthread_mutex_lock(&rw->m);
+    rw->w_active = 0;
+    /* 如果有读者正在等待，唤醒所有等待读者 */
+    if (rw->r_waiting) pthread_cond_broadcast(&rw->ok_to_read);
+    /* 否则如果有写者正在等待，唤醒一个 */
+    else if (rw->w_waiting) {
+        if (!rw->writer_wake_pending) {  // 若未发通知
+            rw->writer_wake_pending = 1;
+            sem_post(&rw->wlock);
+        }
+    }
+    pthread_mutex_unlock(&rw->m);
+}
+```
+
+| 函数           | 等待条件 / 唤醒条件                  | 核心操作       |
+| -------------- | ------------------------------------ | -------------- |
+| `rw_rlock()`   | 有活跃写者时等待                     | `readers++`    |
+| `rw_runlock()` | 最后一个读者离开时通知等待写者       | `readers--`    |
+| `rw_wlock()`   | 有活跃读者、活跃写者或等待读者时等待 | `w_active = 1` |
+| `rw_wunlock()` | 优先唤醒全部读者，否则通知一个写者   | `w_active = 0` |
+
+</br>
+
+(五)、
+
+```c
+pthread_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr);
+// 初始化互斥锁。第二个参数传入NULL，表示使用默认属性
+pthread_cond_init(pthread_cond_t *cond, const pthread_condattr_t *attr);
+// 初始化条件变量。第二个参数同样传入NULL
+sem_init(sem_t *sem, int pshared, unsigned int value);
+// 初始化信号量。pshared=0表示同一进程内的线程共享
+```
+
+```c
+int rw_init(rwlock_t *rw) {
+    if (!rw) return -1;
+    if (pthread_mutex_init(&rw->m, NULL) != 0) return -1;
+    if (pthread_cond_init(&rw->ok_to_read, NULL) != 0) {
+        pthread_mutex_destroy(&rw->m);
+        return -1;
+    }
+    if (sem_init(&rw->wlock, 0, 0) != 0) {
+        pthread_mutex_destroy(&rw->m);
+        pthread_cond_destroy(&rw->ok_to_read);
+        return -1;
+    }
+    rw->readers = 0;
+    rw->r_waiting = 0;
+    rw->w_waiting = 0;
+    rw->w_active = false;
+    rw->writer_wake_pending = false;
+    return 0;
+}
+```
+
+销毁：
+
+```c
+void rw_destroy(rwlock_t *rw) {
+    sem_destroy(&rw->wlock);
+    pthread_cond_destroy(&rw->ok_to_read);
+    pthread_mutex_destroy(&rw->m);
+}
+```
+
+---
+
+</br>
+
+</br>
+
+## HW1: Monitor
+
+读者优先可能引发写者饥饿。
+
+规则 1：读写互斥
+
+- 多个读者可以同时读取；
+- 同一时间只能有一个写者；
+- 读者和写者不能同时执行。
+
+规则 2：限制连续写者数量 `#define RWM_WRITER_BATCH 2`
+
+当有读者等待时，最多允许连续两个写者进入，随后必须让等待读者执行。
+
+规则 3：读者按批次放行
+
+假设当前有 3 个读者等待，当进入读者阶段时，这 3 个读者构成一个批次；
+
+如果还有写者等待，之后新来的读者不能随意加入当前批次，否则可能导致写者饥饿。
+
+```c
+#define RWM_WRITER_BATCH 2
+RWM_PHASE_WRITER   // 写者阶段
+RWM_PHASE_READER   // 读者阶段
+typedef struct {
+    pthread_mutex_t m;
+    pthread_cond_t ok_to_read;
+    pthread_cond_t ok_to_write;
+    int AR;
+    int WR;
+    int AW;  // 0 or 1
+    int WW;
+    int writer_batch_count;      // 连续写者计数
+    int phase;
+    unsigned long reader_ticket; // 读者票号
+    unsigned long reader_cutoff; // 截止号码(不包含)
+    int reader_batch_remaining;  // 当前批次剩余读者数量
+} rwlock_monitor_t;
+```
+
+(一)、`rwm_init()` 初始化
+
+```c
+int rwm_init(rwlock_monitor_t *rw) {
+    if (!rw) return -1;
+    /* 1. 初始化互斥锁，失败返回 -1 */
+    if (pthread_mutex_init(&rw->m, NULL) != 0) return -1;
+    /* 2. 初始化读者条件变量 */
+    if (pthread_cond_init(&rw->ok_to_read, NULL) != 0) {
+        pthread_mutex_destroy(&rw->m);
+        return -1;
+    }
+    /* 3. 初始化写者条件变量 */
+    if (pthread_cond_init(&rw->ok_to_write, NULL) != 0) {
+        pthread_mutex_destroy(&rw->m);
+        pthread_cond_destroy(&rw->ok_to_read);
+        return -1;
+    }
+    rw->AR = rw->WR = rw->AW = rw->WW = 0;
+    rw->writer_batch_count = 0;
+    /* 初始设置为写者阶段 */
+    rw->phase = RWM_PHASE_WRITER;
+    rw->reader_ticket = 0;
+    rw->reader_cutoff = 0;
+    rw->reader_batch_remaining = 0;
+    return 0;
+}
+```
+
+简单的，销毁 Monitor：
+
+```c
+void rwm_destroy(rwlock_monitor_t *rw) {
+    pthread_cond_destroy(&rw->ok_to_write);
+    pthread_cond_destroy(&rw->ok_to_read);
+    pthread_mutex_destroy(&rw->m);
+}
+```
+
+</br>
+
+(二)、`reader_phase()` 切换至读者阶段。
+
+```c
+static void reader_phase(rwlock_monitor_t *rw) {
+    rw->phase = RWM_PHASE_READER;
+    rw->reader_cutoff = rw->reader_ticket;   // 将当前分配的票号作为截断
+    rw->reader_batch_remaining = rw->WR;     // 记录当前批次尚未进入的读者数量
+    rw->writer_batch_count = 0;              // 重置连续写者计数
+    pthread_cond_broadcast(&rw->ok_to_read); // 唤醒所有等待读者
+}
+```
+
+</br>
+
+(三)、`rwm_rlock()` 读者获取锁。读者等待：正在写入的写者、有写者等待且当前处于写者阶段、有写者等待且当前读者不属于已放行的批次。
+
+```c
+void rwm_rlock(rwlock_monitor_t *rw) {
+    pthread_mutex_lock(&rw->m);
+    unsigned long ticket = rw->reader_ticket++;  // 先赋值后自增，获得当前票号
+    rw->WR++;
+    while(rw->AW || (rw->WW && rw->phase == RWM_PHASE_WRITER) || (WW && ticket >= rw->reader_cutoff)) pthread_cond_wait(&rw->ok_to_read, &rw->m);
+    rw->WR--;
+    rw->AR++;
+    if (rw->phase == RWM_PHASE_READER && ticket < rw->reader_cutoff) {
+        rw->reader_batch_remaining--;
+    }   // 如果当前处于读者阶段且该读者属于本批次，本批次尚未进入的读者数量减一
+    pthread_mutex_unlock(&rw->m);
+}
+```
+
+`rwm_runlock()` 读者释放锁：reader_batch_remaining 和 AR 都为 0 后本批读取完毕，切换到写者阶段，重置计数器并唤醒一个写者 (若没有，再开一个读者批次)。
+
+```c
+void rwm_runlock(rwlock_monitor_t *rw) {
+    pthread_mutex_lock(&rw->m);
+    rw->AR--;
+    // 若没有活跃读者且本批次所有读者都已经进入过
+    if (!rw->AR && rw->reader_batch_remaining == 0) {
+        rw->phase = RWM_PHASE_WRITER;
+        rw->writer_batch_count = 0;
+        // 如果有等待写者，唤醒一个写者
+        if (rw->WW) pthread_cond_signal(&rw->ok_to_write);
+        // 否则，如果有等待读者，开启新的读者批次
+        else if (rw->WR) {
+            reader_phase(rw);
+        }
+    }
+    pthread_mutex_unlock(&rw->m);
+}
+```
+
+</br>
+
+(四)、`rwm_wlock()` 写者获取锁。 写着等待：正在写入的写者、有读者正在读取、当前读者批次还有尚未进入的读者。
+
+```c
+void rwm_wlock(rwlock_monitor_t *rw) {
+    pthread_mutex_lock(&rw->m);
+    rw->WW++;
+    while (rw->AW || rw->AR || (rw->phase == RWM_PHASE_READER && rw->reader_batch_remaining)) pthread_cond_wait(&rw->ok_to_write, &rw->m);
+    rw->WW--;
+    rw->AW = 1;
+    rw->phase = RWM_PHASE_WRITER;
+    // 如果存在等待读者，增加连续写者计数，否则清零
+    if (rw->WR) {
+        rw->writer_batch_count++;
+    } else rw->writer_batch_count = 0;
+    pthread_mutex_unlock(&rw->m);
+}
+```
+
+`rwm_wunlock()` 写者释放锁：当一个写者完成写入后，在有等待读者的前提下，若连续写者数达到上限或没有 WW 则切换到读者阶段，反之唤醒一个写者（没有任何线程等待则回到默认）
+
+```c
+void rwm_wunlock(rwlock_monitor_t *rw) {
+    pthread_mutex_lock(&rw->m);
+    rw->AW = 0;
+    if (rw->WR && (rw->writer_batch_count == RWM_WRITER_BATCH || !rw->WW)) {
+        reader_phase(rw);
+    }
+    else if (rw->WW) pthread_cond_signal(&rw->ok_to_write);
+    else { // 否则，恢复默认状态
+        rw->phase = RWM_PHASE_WRITER;
+        rw->writer_batch_count = 0;
+    }
+    pthread_mutex_unlock(&rw->m);
+}
+```
+
+---
 
 </br>
 
@@ -1441,4 +1718,253 @@ iupdate(ip);
 </br>
 
 ## HW4: Symbolic Links
+
+(一)、传入 link 链接的对象：
+
+执行 `symlink("a.txt", "b.txt");` 时 `b.txt` 会拥有自己的 inode，只是数据块里存的是目标文件的路径字符串 `"a.txt"`。如果删除 `a.txt`，`b.txt` 依然存在，但普通 `open()` 会失败。这种情况称为 Dangling Link。不同于 Hard Link (`link()`) 共享 inode，删除一个另一个仍可用。
+
+```c
+#define MAXPATH 128 // 路径缓冲区最多容纳128B，包括字符串结束符'\0'
+int argstr(int n, char *buf, int max); // 获取传入的第n个系统调用参数并将字符串复制到buf
+// 成功返回值字符串长度，不包括\0，失败返回-1
+void begin_op(void);  // 开始一次文件系统事务操作
+void end_op(void);
+```
+
+```c
+uint64 sys_symlink(void) {
+    /* 1. 定义两个路径字符串缓冲区 */
+    char target[MAXPATH], path[MAXPATH];
+    int len;
+    /* 2. 获取第一个参数 target，并保存字符串长度 */
+    len = argstr(0, target, MAXPATH);
+    /* 3. 如果获取 target 失败，返回 -1 */
+    if (len == -1) return -1;
+    /* 4. 获取第二个参数 path，失败则返回 -1 */
+    if (argstr(1, path, MAXPATH) == -1) return -1;
+    /* 5. 开始文件系统事务 */
+    begin_op();
+    /* 后续创建符号链接 inode，暂时不用写 */
+}
+```
+
+</br>
+
+(二)、创建符号链接的 Inode：
+
+```c
+#define MAXPATH   128  // 路径缓冲区大小
+#define DIRSIZ    14   // 目录项中的文件名字段大小
+#define T_DIR       1  // 目录
+#define T_FILE      2  // 普通文件
+#define T_DEVICE    3  // 设备文件
+#define T_SYMLINK   4  // 符号链接
+struct inode *nameiparent(char *path, char *name); // 获取父目录
+void ilock(struct inode *ip); // Mutex锁
+struct inode *ialloc(uint dev, short type); // 分配新的inode
+int result = -1;      // 默认创建失败
+```
+
+新创建的符号链接将拥有自己的目录项，因此将其硬链接数 `nlink` 初始化为 1
+
+```c
+/* 上一题已获取 target 和 path */
+begin_op();
+char name[DIRSIZ];
+struct inode *dp, *ip;
+/* 1. 获取新符号链接所在的父目录，并提取文件名 */
+dp = nameiparent(path, name);
+/* 2. 如果获取父目录失败，结束事务并返回 -1 */
+if (!dp) {
+    end_op();
+    return -1;
+}
+/* 3. 给父目录加锁 */
+ilock(dp);
+int result = -1;
+/* 4. 在父目录所在的磁盘上分配符号链接 inode */
+ip = ialloc(dp->dev, T_SYMLINK);
+/* 5. 如果分配成功 */
+if (ip) {
+    /* 6. 给新 inode 加锁 */
+    ilock(ip);
+    /* 7. 初始化硬链接数量 */
+    ip->nlink = 1；
+    /* 下一题：写入 target、创建目录项及失败清理 */
+}   /* 后续统一释放父目录锁并结束事务 */
+```
+
+</br>
+
+(三)、写入目标路径、创建目录项与失败清理。
+
+```c
+char target[MAXPATH]; // "/data/original"
+char path[MAXPATH];   // "/home/link1"
+char name[DIRSIZ];    // "link1"
+int len;              // target 长度，不包括 '\0'
+struct inode *dp;     // 父目录 inode
+struct inode *ip;     // 新符号链接 inode
+int writei(struct inode *ip, int user_src, uint64 src, uint off, uint n);
+// 从 src的off开始写n字节到ip。user_src: 数据来源，0-Kernel，1-User;
+int dirlink(struct inode *dp, char *name, uint inum);
+// 创建目录项
+void iupdate(struct inode *ip);
+void iunlockput(struct inode *ip);
+```
+
+```c
+/* 上一题已经获取并锁定父目录 dp */
+    /* 1. 完整写入 target（包括结束符）
+       2. 写入成功后，再创建目录项
+       两者均成功才算创建成功 */
+    if (writei(ip, 0, (uint64)target, 0, len + 1) == len + 1 &&
+        dirlink(dp, name, ip->inum) == 0) {
+        /* 3. 设置成功返回值 */
+        result = 0;
+    } else {
+        /* 4. 创建失败，将新 inode 的链接数量清零 */
+        ip->nlink = 0；
+        /* 5. 更新磁盘 inode */
+        iupdate(ip);
+    }
+    /* 6. 解锁并释放新 inode 的引用 */
+    iunlockput(ip);
+}
+/* 7. 解锁并释放父目录的引用 */
+iunlockput(dp);
+/* 8. 结束事务 */
+end_op();
+/* 9. 返回最终结果 */
+return result;
+```
+
+</br>
+
+(四)、`sys_open()` 判断是否跟随符号链接，然后读取目标路径与处理循环跟随。
+
+假设已经执行：
+
+```c
+symlink("/data/original", "/home/link1");
+```
+
+现在有两个不同的 inode：
+
+```c
+/home/link1    → inode 200 → "/data/original"
+                  T_SYMLINK
+
+/data/original → inode 300 → "Hello World"
+                  T_FILE
+```
+
+此时我们有两种打开方式。`open("/home/link1", O_RDONLY);`：内核会跟随符号链接最终打开 inode 300；`open("/home/link1", O_RDONLY | O_NOFOLLOW);`：内核直接打开符号链接自身 读取一串地址字符串。
+
+```c
+#define MAXPATH   128
+#define T_DIR       1  // 目录
+#define T_FILE      2  // 普通文件
+#define T_DEVICE    3  // 设备文件
+#define T_SYMLINK   4  // 符号链接
+#define O_RDONLY    0x000  // 只读
+#define O_WRONLY    0x001  // 只写
+#define O_RDWR      0x002  // 可读可写
+#define O_NOFOLLOW  0x010  // 不跟随符号链接
+#define O_CREATE    0x200  // 创建文件
+#define O_TRUNC     0x400  // 截断文件
+struct inode *ip;  // 当前根据路径找到的 inode
+char path[MAXPATH]; // 用于保存读取出来的目标路径
+int n;              // 当前符号链接保存的路径字节数
+int omode;         // 用户传入的打开模式
+struct inode *namei(char *path); // 根据路径找到对应inode，失败返回空指针。不自动跟随符号链接
+int readi(struct inode *ip, int user_dst, uint64 dst, uint off, uint n);
+```
+
+当且仅当：
+      1. 当前文件是符号链接
+      2. 用户没有指定 O_NOFOLLOW
+
+才进入符号链接跟随逻辑，跟随指导找到非 SYMLINK-type inode
+
+```c
+/* sys_open() 中的部分代码 */
+if (omode & O_CREATE) {
+    /* 原代码已经处理创建文件的逻辑 */
+} else {
+    ip = namei(path);
+    if (!ip) {
+        end_op();
+        return -1;
+    }
+    ilock(ip);
+    /* 原代码已经处理目录权限检查 */
+}
+/* 以下填空 */
+if ((ip->type == T_SYMLINK) && !(omode & O_NOFOLLOW)) {
+    /* 1. 只要当前 inode 仍然是符号链接，就继续 */
+    while (ip->type == T_SYMLINK) {
+        /* 2. 获取需要读取的字节数 */
+        n = ip->size;
+        /* 3. 将目标路径完整读取到内核的 path 数组中 */
+        if (readi(ip, 0, (uint64)path, 0, n) != n) {
+            /* 读取失败，释放当前 inode */
+            iunlockput(ip);
+            end_op();
+            return -1;
+        }
+        /* 4. 释放当前符号链接 inode 的锁和引用 */
+        iunlockput(ip);
+        /* 5. 根据刚刚读取的路径，查找新的 inode */
+        ip = namei(path);
+        /* 6. 如果目标不存在，结束事务并返回失败 */
+        if (!ip) {
+            end_op();
+            return -1;
+        }
+        /* 7. 锁定新的 inode */
+        ilock(ip);
+    }
+}
+```
+
+| ⚠️                      | 是否包含 `'\0'` | 实际操作       |
+| ---------------------- | --------------- | -------------- |
+| `len = argstr(...)`    | 否              | 写入 `len + 1` |
+| `len = strlen(...)`    | 否              | 写入 `len + 1` |
+| `n = ip->size`（本题） | 是              | 读取 `n`       |
+
+检查深度版本：附加检查循环深度 depth 防止无限套娃 link，失败情况：
+
+1. 已经跟随了 10 次符号链接，仍然需要继续跟随。
+2. 文件长度小于或等于 1。
+3. 文件长度超过 `path` 的容量。
+4. `readi()` 未能完整读取 `n` 个字节。
+5. 读取内容的最后一个字符不是 `'\0'`。
+
+```c
+if (ip->type == T_SYMLINK && !(omode & O_NOFOLLOW)) {
+    for (int depth = 0; ip->type == T_SYMLINK; depth++) {
+        n = ip->size;
+        if (depth >=10 ||
+            n <= 1 ||
+            n > MAXPATH ||
+            readi(ip, 0, (uint64)path, 0, n) != n ||
+            path[n-1] != '\0') {
+            iunlockput(ip);
+            end_op();
+            return -1;
+        }
+        iunlockput(ip);
+        ip = namei(path);
+        if (!ip) {
+            end_op();
+            return -1;
+        }
+        ilock(ip);
+    }
+}
+```
+
+---
 

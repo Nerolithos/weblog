@@ -1,8 +1,8 @@
 ---
-title: "Shanghai-Lujiazui-3Dmap"
+title: "Shanghai-CBD-3Dmap"
 date: 2026-12-13T10:00:00+08:00
 draft: false
-summary: "3D LoD1 recreation of Lujiazui District of Shanghai with data from OpenStreetMap"
+summary: "3D LoD1 walkable recreation of Urban Districts of Shanghai with data from OpenStreetMap. Curretly cuvoring 8.8 square kilos (8% of Downtown Shanghai)."
 redirect: "https://shanghai.nero-lithos.com/"
 categories:
   - Projects
