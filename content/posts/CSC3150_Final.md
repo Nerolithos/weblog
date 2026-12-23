@@ -14,6 +14,8 @@ featured_image: "/images/3150f.webp"
 
 # 前言
 
+为应对学生使用 AI 完成作业，2026 Fall 是 CSC3150 这门课第一年开始采取期末上机考，两个小时的纯写代码考试，无任何概念题，共四题，每题 25 分，代码量 200～300 行。形式和作业一致并包含所有四次作业的内容（锁、信号量、Buffer、读写者问题、管程、scheduling、PTE、内存管理、inode、linking），完全就是作业改变函数和变量名的翻版，因此不建议复习课件（如果您很功利，其实完全不学也没影响），但是对于作业越熟悉越好（这里的解读空间很大，但笔者绝不建议您作弊或违反校规）。在 Ubuntu 虚拟机上编写和编译测试（允许考生无限次测试），并在考试结束时打包提交到 Blackboard 系统中。
+
 ```c
 void 期末生活(struct 计算机学生 *我) {
   pthread_mutex_lock(&我->期末复习);
@@ -429,7 +431,7 @@ void rwm_rlock(rwlock_monitor_t *rw) {
     pthread_mutex_lock(&rw->m);
     unsigned long ticket = rw->reader_ticket++;  // 先赋值后自增，获得当前票号
     rw->WR++;
-    while(rw->AW || (rw->WW && rw->phase == RWM_PHASE_WRITER) || (WW && ticket >= rw->reader_cutoff)) pthread_cond_wait(&rw->ok_to_read, &rw->m);
+    while(rw->AW || (rw->WW && rw->phase == RWM_PHASE_WRITER) || (rw->WW && ticket >= rw->reader_cutoff)) pthread_cond_wait(&rw->ok_to_read, &rw->m);
     rw->WR--;
     rw->AR++;
     if (rw->phase == RWM_PHASE_READER && ticket < rw->reader_cutoff) {
